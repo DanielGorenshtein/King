@@ -1,5 +1,5 @@
 // Offline support for the King app. Bump VERSION whenever index.html changes.
-const VERSION = 'king-v1';
+const VERSION = 'king-v2';
 const FILES = ['./', './index.html', './manifest.webmanifest', './icon-192.png', './icon-512.png', './icon-maskable.png'];
 
 self.addEventListener('install', e => {

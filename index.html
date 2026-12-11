@@ -60,7 +60,7 @@ h1 span{color:var(--red);-webkit-text-stroke:1px #f6f1e455}
 .faceup{display:flex;align-items:center;gap:8px;margin-top:6px;font-size:14px;--cw:36px}
 .s2 .faceup{justify-content:flex-end}
 .trick{position:absolute;left:50%;top:45%;transform:translate(-50%,-50%);width:calc(var(--tw)*3.3);height:calc(var(--tw)*2.5)}
-.trick .card{position:absolute;--cw:var(--tw);animation:in .28s ease-out}
+.trick .card{position:absolute;--cw:var(--tw)}
 .t0{left:50%;bottom:0;margin-left:calc(var(--tw)*-.5);--dy:70px}
 .t1{left:0;top:0;rotate:-9deg;--dx:-80px}
 .t2{right:0;top:0;rotate:9deg;--dx:80px}
@@ -586,18 +586,52 @@ function panel(){
   }
   return '';
 }
+/* Smooth updates: only touch what changed, and move cards instead of rebuilding them. */
+const setH=(el,h)=>{if(el._h!==h){el._h=h;el.innerHTML=h;}};
+const RM=matchMedia('(prefers-reduced-motion: reduce)');
+const node=h=>{const t=document.createElement('template');t.innerHTML=h.trim();return t.content.firstChild;};
+const mid=r=>({x:r.left+r.width/2,y:r.top+r.height/2});
+const seatEl=p=>p===0?$('hand'):$('seat'+p).querySelector('.fan')||$('seat'+p);
+function keyed(box,list,onNew,onGone){
+  const old=new Map([...box.children].map(n=>[n.dataset.c,n])),keep=new Set(list.map(x=>x.c));
+  const before=new Map();old.forEach((n,c)=>{if(keep.has(c))before.set(c,n.getBoundingClientRect());});
+  old.forEach((n,c)=>{if(!keep.has(c)){onGone&&onGone(n,c);n.remove();}});
+  const fresh=[];
+  list.forEach((x,i)=>{
+    let n=old.get(x.c);const f=node(x.h);
+    if(n){if(n.className!==f.className)n.className=f.className;
+      const a=f.getAttribute('aria-disabled');if(a!==n.getAttribute('aria-disabled'))a===null?n.removeAttribute('aria-disabled'):n.setAttribute('aria-disabled',a);}
+    else{n=f;fresh.push([n,x]);}
+    if(box.children[i]!==n)box.insertBefore(n,box.children[i]||null);
+  });
+  if(RM.matches)return;
+  before.forEach((r,c)=>{const n=old.get(c),q=n.getBoundingClientRect(),dx=r.left-q.left;
+    if(Math.abs(dx)>1)n.animate([{transform:`translateX(${dx}px)`},{transform:'none'}],{duration:220,easing:'cubic-bezier(.2,.7,.3,1)'});});
+  fresh.forEach(([n,x])=>onNew&&onNew(n,x));
+}
+let handRects=new Map();
 function render(){
   const r=R[S.round]||R[R.length-1];
-  $('rinfo').innerHTML=S.phase==='over'?'<b>Game over</b><p>Eleven rounds played.</p>':`<b>Round ${S.round+1} of 11 · ${r.n}</b><p>${r.d}${r.hr?' '+HR:''}</p>`;
+  setH($('rinfo'),S.phase==='over'?'<b>Game over</b><p>Eleven rounds played.</p>':`<b>Round ${S.round+1} of 11 · ${r.n}</b><p>${r.d}${r.hr?' '+HR:''}</p>`);
   const tb=$('trumpbox');tb.hidden=!S.trump||S.phase==='over';
-  if(S.trump)tb.innerHTML=`<span class="sy ${S.trump==='H'||S.trump==='D'?'red':''}">${SYM[S.trump]}</span><span><small>Trump</small><strong>${S.phase==='nego'?'Bargaining':'Trick '+Math.min(S.trickNo+1,12)+' of 12'}</strong></span>`;
-  $('seat1').innerHTML=seat(1);$('seat2').innerHTML=seat(2);
+  if(S.trump)setH(tb,`<span class="sy ${S.trump==='H'||S.trump==='D'?'red':''}">${SYM[S.trump]}</span><span><small>Trump</small><strong>${S.phase==='nego'?'Bargaining':'Trick '+Math.min(S.trickNo+1,12)+' of 12'}</strong></span>`);
+  handRects=new Map([...$('hand').children].map(n=>[n.dataset.c,n.getBoundingClientRect()]));
+  const seatR=[1,2].map(p=>seatEl(p).getBoundingClientRect());
+  setH($('seat1'),seat(1));setH($('seat2'),seat(2));
   const win=S.trick.length===3?winnerOf(S.trick).p:-1;
-  $('trick').innerHTML=S.trick.map(x=>cardH(x.c,'t'+x.p+(x.p===win?' win':''))).join('');
-  $('panel').innerHTML=panel();
+  const LT=S.lastTrick,sweepTo=LT&&!S.trick.length?LT.to:-1;
+  keyed($('trick'),S.trick.map(x=>({c:x.c,p:x.p,h:cardH(x.c,'t'+x.p+(x.p===win?' win':''))})),
+    (n,x)=>{const q=mid(n.getBoundingClientRect()),src=x.p===0?handRects.get(x.c):seatR[x.p-1];if(!src)return;const s=mid(src);
+      n.animate([{transform:`translate(${s.x-q.x}px,${s.y-q.y}px) scale(${x.p===0?1:.7})`,opacity:x.p===0?1:.2},{transform:'none',opacity:1}],{duration:300,easing:'cubic-bezier(.2,.75,.3,1)'});},
+    (n,c)=>{if(sweepTo<0||RM.matches||!LT.tr.some(x=>x.c===c))return;
+      const q=n.getBoundingClientRect(),g=n.cloneNode(true);
+      Object.assign(g.style,{position:'fixed',left:q.left+'px',top:q.top+'px',margin:0,rotate:'0deg',zIndex:5,pointerEvents:'none',animation:'none',width:q.width+'px',height:q.height+'px'});
+      document.body.appendChild(g);const t=mid(seatEl(sweepTo).getBoundingClientRect()),o=mid(q);
+      g.animate([{transform:'none',opacity:1},{transform:`translate(${t.x-o.x}px,${t.y-o.y}px) scale(.5)`,opacity:0}],{duration:380,easing:'ease-in'}).onfinish=()=>g.remove();});
+  setH($('panel'),panel());
   const my=S.phase==='play'&&S.turn===0&&S.trick.length<3&&!showLast,L=my?legal(0):[],RS=my?risky(0):[],h=sortH(vis(0));
   const hand=$('hand');hand.className='hand'+(my?' my':'');hand.style.setProperty('--n',Math.max(h.length,2));
-  hand.innerHTML=h.map(c=>cardH(c,(my?(L.includes(c)?'ok':RS.includes(c)?'ok risk':'no'):'')+(c===S.faceUp&&S.starter===0&&S.phase!=='declare'?' fu':''),'button',my&&!L.includes(c)&&!RS.includes(c)?'aria-disabled="true"':'')).join('');
+  keyed(hand,h.map(c=>({c,h:cardH(c,(my?(L.includes(c)?'ok':RS.includes(c)?'ok risk':'no'):'')+(c===S.faceUp&&S.starter===0&&S.phase!=='declare'?' fu':''),'button',my&&!L.includes(c)&&!RS.includes(c)?'aria-disabled="true"':'')})));
   let st='';
   if(S.phase==='play'){
     if(S.trick.length===3)st=`${NM[win]} ${vb(win,'takes','take')} the trick`;
@@ -605,12 +639,12 @@ function render(){
     else st=`${NM[S.turn]} is playing…`;
   }
   const owes=S.promises.filter(x=>x.from===0&&x.left>0).map(x=>` · you owe ${NM[x.to]} ${x.left}`).join('');
-  $('mebar').innerHTML=`<span class="status">${st}</span><span class="st">${S.taken[0]} tricks <b class="${cls(S.pts[0])}">${fmt(S.pts[0])}</b>${owes}${my&&!S.trick.length&&!pend&&!askWrap&&!note?'<button class="ltb wrapb" id="wrapb">Wrap up</button>':''}<button class="ltb" id="ltb" ${S.lastTrick&&(S.phase==='play'||S.phase==='end')?'':'disabled'}>${showLast?'Hide last trick':'Last trick'}</button></span>`;
+  setH($('mebar'),`<span class="status">${st}</span><span class="st">${S.taken[0]} tricks <b class="${cls(S.pts[0])}">${fmt(S.pts[0])}</b>${owes}${my&&!S.trick.length&&!pend&&!askWrap&&!note?'<button class="ltb wrapb" id="wrapb">Wrap up</button>':''}<button class="ltb" id="ltb" ${S.lastTrick&&(S.phase==='play'||S.phase==='end')?'':'disabled'}>${showLast?'Hide last trick':'Last trick'}</button></span>`);
   $('feltname').textContent=S.phase==='over'?'Game over':r.n+(S.trump&&S.phase!=='nego'?' · '+SYM[S.trump]:'');
   const mb=$('mute');mb.textContent=muted?'Sound off':'Sound on';mb.setAttribute('aria-pressed',String(muted));
   const t=totals();
-  $('sc').innerHTML=`<thead><tr><th>Round</th>${NM.map(n=>`<th>${n}</th>`).join('')}</tr></thead><tbody>${R.map((x,i)=>{const sc=S.scores[i]||(i===S.round&&S.phase!=='over'?S.pts:null);return `<tr class="${i===S.round&&S.phase!=='over'?'cur':''} ${!S.scores[i]&&sc?'live':''} ${i===6?'div':''}"><td>${x.n}</td>${[0,1,2].map(p=>`<td class="${sc?cls(sc[p]):''}">${sc?fmt(sc[p]):''}</td>`).join('')}</tr>`;}).join('')}</tbody><tfoot><tr><td>Total</td>${t.map(v=>`<td class="${cls(v)}">${fmt(v)}</td>`).join('')}</tr></tfoot>`;
-  $('log').innerHTML=S.log.slice(-8).reverse().map(l=>`<li>${l}</li>`).join('');
+  setH($('sc'),`<thead><tr><th>Round</th>${NM.map(n=>`<th>${n}</th>`).join('')}</tr></thead><tbody>${R.map((x,i)=>{const sc=S.scores[i]||(i===S.round&&S.phase!=='over'?S.pts:null);return `<tr class="${i===S.round&&S.phase!=='over'?'cur':''} ${!S.scores[i]&&sc?'live':''} ${i===6?'div':''}"><td>${x.n}</td>${[0,1,2].map(p=>`<td class="${sc?cls(sc[p]):''}">${sc?fmt(sc[p]):''}</td>`).join('')}</tr>`;}).join('')}</tbody><tfoot><tr><td>Total</td>${t.map(v=>`<td class="${cls(v)}">${fmt(v)}</td>`).join('')}</tr></tfoot>`);
+  setH($('log'),S.log.slice(-8).reverse().map(l=>`<li>${l}</li>`).join(''));
 }
 function upd(){render();schedule();try{localStorage.setItem('king3-v1',JSON.stringify(S));}catch(e){}}
 

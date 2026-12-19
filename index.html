@@ -344,12 +344,12 @@ function aiDeclare(){
   declare(bv>=1?best:'last');
 }
 function want(p){
-  const h=S.hands[p],cur=ev(h,S.trump);let best=null;
-  for(const s of SU)if(s!==S.trump){const g=ev(h,s)-cur;if(g>=1&&(!best||g>best.g))best={suit:s,g};}
+  const cur=est(p,S.trump);let best=null;
+  for(const s of SU)if(s!==S.trump){const g=est(p,s)-cur;if(g>=1&&(!best||g>best.g))best={suit:s,g};}
   if(best)best.max=Math.max(0,Math.min(3,Math.floor(best.g-.5)));
   return best;
 }
-const aiAccepts=(st,s,n)=>ev(S.hands[st],s)+n>=ev(S.hands[st],S.trump)+(S.nego&&S.nego.deal?S.nego.deal.n:0)+.3;
+const aiAccepts=(st,s,n)=>est(st,s)+n>=est(st,S.trump)+(S.nego&&S.nego.deal?S.nego.deal.n:0)+.3;
 
 function chooseCard(p){
   const L=legal(p),r=R[S.round],k=r.k,pos=r.s>0,T=S.trump,tr=S.trick,last=tr.length===2,out=outstanding(p);
@@ -383,6 +383,91 @@ function chooseCard(p){
   if(boss.length)return boss.sort((a,b)=>pen(b)-pen(a)||rv(b)-rv(a))[0];
   const cnt=s=>L.filter(c=>su(c)===s).length;
   return min(c=>rv(c)+(su(c)===T?20:0)-cnt(su(c))*.5+pen(c)*5);
+}
+
+/* ---- thinking ahead ----
+   A bot only sees its own cards. It imagines many deals of the unseen cards that fit what it
+   knows (who is out of which suit), plays the rest of the round out for each card it could play,
+   and picks the card that ends the round best on average. */
+function sampleHands(p){
+  const fixed=[[],[],[]],need=[0,0,0],others=[0,1,2].filter(q=>q!==p);
+  for(const q of others){
+    if((S.revealed||[])[q])fixed[q]=S.hands[q].slice();
+    else if(S.faceUp&&q===S.starter&&S.hands[q].includes(S.faceUp))fixed[q]=[S.faceUp];
+    need[q]=S.hands[q].length-fixed[q].length;
+  }
+  const fx=new Set(fixed.flat()),un=ALL.filter(c=>!S.hands[p].includes(c)&&!S.played.includes(c)&&!fx.has(c));
+  for(let t=0;t<30;t++){
+    const strict=t<29,left=need.slice(),out=fixed.map(a=>a.slice());
+    const ok=c=>others.filter(q=>left[q]>0&&!(strict&&S.voids[q][su(c)]));
+    const cards=shuffle(un.slice()).sort((a,b)=>ok(a).length-ok(b).length);let fail=false;
+    for(const c of cards){
+      const qs=ok(c);if(!qs.length){fail=true;break;}
+      let r=Math.random()*qs.reduce((a,q)=>a+left[q],0),q=qs[0];for(const x of qs){r-=left[x];if(r<0){q=x;break;}}
+      out[q].push(c);left[q]--;
+    }
+    if(!fail){out[p]=S.hands[p].slice();return out;}
+  }
+  return null;
+}
+const simOf=(H,T)=>({round:S.round,hands:H.map(h=>h.slice()),trick:S.trick.map(x=>({...x})),played:S.played.slice(),voids:S.voids.map(v=>({...v})),
+  turn:S.turn,pts:S.pts.slice(),taken:S.taken.slice(),trickNo:S.trickNo,trump:T===undefined?S.trump:T,promises:S.promises.map(x=>({...x})),
+  starter:S.starter,faceUp:S.faceUp,revealed:[false,false,false],phase:'play'});
+function simPlay(p,c){
+  const h=S.hands[p];h.splice(h.indexOf(c),1);
+  if(S.trick.length){const L=su(S.trick[0].c);if(su(c)!==L){S.voids[p][L]=true;if(S.trump&&su(c)!==S.trump)S.voids[p][S.trump]=true;}}
+  S.trick.push({p,c});S.played.push(c);S.turn=(p+1)%3;
+}
+function simCollect(){
+  const r=R[S.round],w=winnerOf(S.trick).p;let to=w;
+  if(r.k==='trump'){const pr=S.promises.find(x=>x.from===w&&x.left>0);if(pr){pr.left--;to=pr.to;}}
+  S.pts[to]+=r.s*trickVal(r.k,S.trick.map(x=>x.c),S.trickNo);S.taken[to]++;S.trick=[];S.turn=w;S.trickNo++;
+}
+const PENK=['hearts','jacks','queens','king'];
+function rollout(){
+  const k=R[S.round].k;
+  while(S.trickNo<12){
+    if(S.trick.length===3){simCollect();if(PENK.includes(k)&&S.hands.every(h=>h.every(c=>!cardPen(k,c))))break;continue;}
+    simPlay(S.turn,chooseCard(S.turn));
+  }
+}
+const THINK=380,MAXW=160;
+function think(p,done){
+  const L=legal(p),base=chooseCard(p);
+  if(L.length<2){done(base);return;}
+  const sum=L.map(()=>0),t0=performance.now();let n=0,bad=false;
+  const step=()=>{
+    const real=S,ts=performance.now();
+    try{
+      while(n<MAXW&&performance.now()-ts<14){
+        const H=sampleHands(p);if(!H){bad=true;break;}
+        L.forEach((c,i)=>{S=simOf(H);simPlay(p,c);rollout();sum[i]+=S.pts[p];S=real;});
+        n++;
+      }
+    }catch(e){bad=true;}finally{S=real;}
+    if(!bad&&n<MAXW&&(performance.now()-t0<THINK||n<24)){setTimeout(step,0);return;}
+    if(bad&&n<8){done(base);return;}
+    let best=base,bv=-Infinity;
+    L.forEach((c,i)=>{const v=sum[i]/n+(c===base?.4:0);if(v>bv){bv=v;best=c;}});
+    done(best);
+  };
+  step();
+}
+/* Expected tricks for player p with trump T, by playing the whole round out in imagined deals. */
+const estCache=new Map();
+function est(p,T){
+  const key=[S.round,p,T,S.hands[p].join(''),S.faceUp].join('|');
+  if(estCache.has(key))return estCache.get(key);
+  const real=S;let tot=0,n=0;
+  try{
+    for(let i=0;i<30;i++){
+      const H=sampleHands(p);if(!H)break;
+      S=simOf(H,T);S.turn=S.starter;S.promises=[];S.taken=[0,0,0];S.trick=[];
+      rollout();tot+=S.taken[p];n++;S=real;
+    }
+  }catch(e){n=0;}finally{S=real;}
+  const v=n?tot/n:ev(S.hands[p],T);
+  if(estCache.size>300)estCache.clear();estCache.set(key,v);return v;
 }
 
 /* ---- flow ---- */
@@ -506,7 +591,8 @@ function aiTurn(p){
     (S.revealed||(S.revealed=[false,false,false]))[p]=true;S.claim={p};S.phase='claim';
     log(`${NM[p]} shows the cards and claims the last ${12-S.trickNo} tricks.`);upd();return;
   }
-  play(p,chooseCard(p));
+  const tok=S,n0=S.played.length;
+  think(p,c=>{if(S===tok&&S.played.length===n0&&S.turn===p&&S.phase==="play"&&!showLast&&S.hands[p].includes(c))play(p,c);});
 }
 const totals=()=>[0,1,2].map(p=>S.scores.reduce((a,r)=>a+(r?r[p]:0),0));
 
@@ -516,7 +602,7 @@ function schedule(){
   if(S.phase==='declare'&&S.starter!==0)tm=setTimeout(aiDeclare,1100);
   else if(S.phase==='play'){
     if(S.trick.length===3)tm=setTimeout(collect,1100);
-    else if(S.turn!==0)tm=setTimeout(()=>aiTurn(S.turn),650);
+    else if(S.turn!==0)tm=setTimeout(()=>aiTurn(S.turn),300);
   }
 }
 
